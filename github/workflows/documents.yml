@@ -1,0 +1,60 @@
+# Downloads procedure documents 4 times a day (step 03). Goes in .github/workflows/ of the repository.
+name: documents
+
+on:
+  schedule:
+    - cron: "17 1,7,13,19 * * *"     # UTC. Not on the hour, when GitHub is busiest
+  workflow_dispatch:                  # the "Run workflow" button, for tests
+    inputs:
+      limit:
+        description: "Contracts in this run"
+        default: "5"
+
+permissions:
+  contents: write                     # to store the files in a release
+
+concurrency:                          # never two runs at the same time
+  group: documents
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -q "duckdb>=1.1" requests
+
+      - name: Get the database and the record of earlier runs
+        run: |
+          mkdir -p data/docs_inbox
+          gh release download dados --pattern '*.duckdb' --dir data
+          for tag in $(gh release list --limit 200 --json tagName --jq '.[].tagName' | grep '^documentos-' || true); do
+            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -q '\.jsonl$'; then
+              gh release download "$tag" --pattern 'run_*.jsonl' --dir data/docs_inbox --skip-existing
+            fi
+          done
+          touch data/started
+
+      - name: Download documents
+        env:
+          LIMIT: ${{ inputs.limit || '100' }}
+        run: python fetch_documents.py --limit "$LIMIT"
+
+      - name: Store the files in the release of the month
+        if: always()
+        run: |
+          # the zips go first: a run's .jsonl must never point to files that are not there yet
+          zips=$(find data/docs_inbox -name 'run_*.zip' -newer data/started)
+          logs=$(find data/docs_inbox -name 'run_*.jsonl' -newer data/started)
+          [ -n "$logs" ] || { echo "nothing to store"; exit 0; }
+          tag="documentos-$(date -u +%Y-%m)"
+          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --latest=false --title "$tag" \
+            --notes "Procedure documents downloaded by the scheduled runs. Loaded by 03_documents.ipynb."
+          for f in $zips $logs; do gh release upload "$tag" "$f"; done
