@@ -1,0 +1,91 @@
+# Official workflow, once a day. When IMPIC has new files (weekly): 01 -> 02. Then every day: today's share of
+# the week's new documents -> 03 -> 05 -> publish. If a step fails, nothing is published and the app keeps the last good database.
+name: pipeline
+
+on:
+  schedule:                           # UTC. The second start does nothing if the first one finished
+    - cron: "41 17 * * *"
+    - cron: "41 20 * * *"
+  workflow_dispatch:                  # the "Run workflow" button
+    inputs:
+      limit:
+        description: "Contracts to download (empty = today's share)"
+        default: ""
+      collect:
+        description: "Run 01 and 02 if IMPIC has new files"
+        type: choice
+        options: ["yes", "no"]
+        default: "yes"
+
+permissions:
+  contents: write                     # to store files in the releases
+
+concurrency:                          # shared with documents.yml: the two workflows write the same database, so one waits
+  group: database
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_REPO: ${{ github.repository }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Is there work today?
+        id: check
+        env:
+          COLLECT: ${{ inputs.collect }}
+        run: |
+          pip install -q requests
+          python pipeline.py check official
+
+      - name: Install the libraries
+        if: steps.check.outputs.run == 'true'
+        run: |
+          pip install -q -r requirements-pipeline.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por > /dev/null
+      - name: Search model of 05 (kept between runs)
+        if: steps.check.outputs.run == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/huggingface
+          key: embedding-model-v1
+
+      - name: Get the databases
+        if: steps.check.outputs.run == 'true'
+        run: python pipeline.py download
+
+      - name: "01 and 02: weekly update"
+        if: steps.check.outputs.collect == 'true'
+        run: |
+          python pipeline.py run 01_collection.ipynb 02_storage.ipynb
+          rm -rf data/raw
+
+      - name: Download today's documents
+        if: steps.check.outputs.run == 'true'
+        env:
+          LIMIT: ${{ inputs.limit }}
+        run: python fetch_documents.py --queue official ${LIMIT:+--limit "$LIMIT"}
+      - name: Store the documents
+        if: steps.check.outputs.run == 'true'
+        run: python pipeline.py store
+
+      - name: "03 and 05: text and index"
+        if: steps.check.outputs.run == 'true'
+        env:
+          INDEX_MINUTES: "8"          # this week's contracts first, then older texts while there is time
+        run: python pipeline.py run 03_documents.ipynb 05_rag_index.ipynb
+
+      - name: "04: publish"
+        if: steps.check.outputs.run == 'true'
+        env:
+          COLLECTED: ${{ steps.check.outputs.collect }}
+        run: |
+          if [ "$COLLECTED" = "true" ]; then python pipeline.py publish --collected; else python pipeline.py publish; fi
