@@ -1,9 +1,15 @@
-# Downloads procedure documents 4 times a day (step 03). Goes in .github/workflows/ of the repository.
+# Backfill workflow, independent of the weekly update: 100 past contracts every 3 hours -> 03 -> publish (04).
+# Order: all of Covilhã, then a sample of Lisboa and Porto, then a sample of each district (see fetch_documents.py).
+#
+# The search index (05) takes about an hour per 100 contracts on GitHub, more than the free minutes allow. Run 05 in Colab with
+# a GPU instead, whenever you want the assistant to find the new documents: it takes a few minutes and updates this database.
+# With paid minutes: Settings > Secrets and variables > Actions > Variables, INDEX_BACKFILL = yes and MINUTES_PER_MONTH = your limit.
 name: documents
 
 on:
-  schedule:
-    - cron: "17 */3 * * *"
+  schedule:                           # UTC. GitHub skips some starts, so an hour after each one there is a second,
+    - cron: "17 0-23/3 * * *"         # which ends at once when the first one did its job
+    - cron: "17 1-23/3 * * *"
   workflow_dispatch:                  # the "Run workflow" button, for tests
     inputs:
       limit:
@@ -11,50 +17,60 @@ on:
         default: "5"
 
 permissions:
-  contents: write                     # to store the files in a release
+  contents: write                     # to store files in the releases
+  actions: read                       # to count the minutes used this month
 
-concurrency:                          # never two runs at the same time
-  group: documents
+concurrency:                          # shared with pipeline.yml: the two workflows write the same database, so one waits
+  group: database
   cancel-in-progress: false
 
 jobs:
-  fetch:
+  documents:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 180
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_REPO: ${{ github.repository }}
+      MINUTES_PER_MONTH: ${{ vars.MINUTES_PER_MONTH }}
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -q "duckdb>=1.1" requests
 
-      - name: Get the database and the record of earlier runs
+      - name: Did 3 hours pass, and are there minutes left?
+        id: check
         run: |
-          mkdir -p data/docs_inbox
-          gh release download dados --pattern '*.duckdb' --dir data
-          for tag in $(gh release list --limit 200 --json tagName --jq '.[].tagName' | grep '^documentos-' || true); do
-            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -q '\.jsonl$'; then
-              gh release download "$tag" --pattern 'run_*.jsonl' --dir data/docs_inbox --skip-existing
-            fi
-          done
-          touch data/started
+          pip install -q requests
+          python pipeline.py check backfill
+
+      - name: Get the databases and the record of earlier runs
+        if: steps.check.outputs.run == 'true'
+        run: |
+          pip install -q "duckdb>=1.2" pandas "pymupdf>=1.24" nbclient nbformat ipykernel
+          python pipeline.py download
 
       - name: Download documents
+        if: steps.check.outputs.run == 'true'
         env:
-          LIMIT: ${{ inputs.limit || '100' }}
-        run: python fetch_documents.py --limit "$LIMIT"
+          LIMIT: ${{ inputs.limit }}
+        run: python fetch_documents.py --queue backfill ${LIMIT:+--limit "$LIMIT"}
+      - name: Store the documents
+        if: always() && steps.check.outputs.run == 'true'
+        run: python pipeline.py store
 
-      - name: Store the files in the release of the month
-        if: always()
+      - name: "03: text"
+        if: steps.check.outputs.run == 'true'
+        env:
+          OCR: "no"                   # reading scanned pages would take about 10 more minutes per run
+        run: python pipeline.py run 03_documents.ipynb
+      - name: "05: index (only with paid minutes)"
+        if: steps.check.outputs.run == 'true' && vars.INDEX_BACKFILL == 'yes'
         run: |
-          # the zips go first: a run's .jsonl must never point to files that are not there yet
-          zips=$(find data/docs_inbox -name 'run_*.zip' -newer data/started)
-          logs=$(find data/docs_inbox -name 'run_*.jsonl' -newer data/started)
-          [ -n "$logs" ] || { echo "nothing to store"; exit 0; }
-          tag="documentos-$(date -u +%Y-%m)"
-          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --latest=false --title "$tag" \
-            --notes "Procedure documents downloaded by the scheduled runs. Loaded by 03_documents.ipynb."
-          for f in $zips $logs; do gh release upload "$tag" "$f"; done
+          pip install -q -r requirements-pipeline.txt
+          python pipeline.py run 05_rag_index.ipynb
+
+      - name: "04: publish"
+        if: steps.check.outputs.run == 'true'
+        run: python pipeline.py publish --workflow backfill
