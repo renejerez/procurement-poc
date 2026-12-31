@@ -35,10 +35,11 @@ by_year = lib.query("""
 st.plotly_chart(lib.style_fig(px.bar(by_year, x="ano", y="contratos", labels={"ano": "", "contratos": "Contratos"},
                                      title="Contratos por ano de publicação (todo o país)"), 280))
 
-st.subheader(f"3 · Documentos ({', '.join(lib.DOCS_SCOPE)})")
+st.subheader("3 · Documentos")
 if not (lib.has_table("document_fetch_log") and lib.has_table("documents")):
     st.info("O notebook 03 ainda não foi executado sobre esta base de dados.")
     st.stop()
+st.caption(f"Há documentos para: {lib.docs_scope_text()}.")
 
 log = lib.query("""
     SELECT platform,
@@ -47,15 +48,20 @@ log = lib.query("""
     FROM document_fetch_log GROUP BY ALL
 """)
 fetched = int(log["contracts"].sum())
+in_scope = int(lib.query("""
+    SELECT COUNT(*) AS n FROM document_fetch_log
+    WHERE contract_id IN (SELECT contract_id FROM contract_locations WHERE list_contains(?, municipality))
+""", [lib.DOCS_SCOPE])["n"].iloc[0])
 ok = int(log.loc[log["status"] == "ok", "contracts"].sum())
 
 m1, m2, m3 = st.columns(3)
 m1.metric(f"Com link para as peças ({', '.join(lib.DOCS_SCOPE)})", lib.num(general["with_link"]),
-          help=f"No país inteiro: {lib.num(general['with_link_all'])}. Só os concelhos de documents.scope "
-               "(config.yaml) têm os documentos descarregados.")
-m2.metric("Já processados", f"{lib.num(fetched)} ({fetched / max(general['with_link'], 1):.0%})")
-m3.metric("Com documentos obtidos", lib.num(ok))
-st.progress(min(fetched / max(general["with_link"], 1), 1.0))
+          help=f"No país inteiro: {lib.num(general['with_link_all'])}. Dos outros concelhos "
+               "só se descarrega uma amostra.")
+m2.metric(f"Já processados ({', '.join(lib.DOCS_SCOPE)})", f"{lib.num(in_scope)} ({in_scope / max(general['with_link'], 1):.0%})",
+          help=f"No país inteiro: {lib.num(fetched)}")
+m3.metric("Com documentos obtidos (todos)", lib.num(ok))
+st.progress(min(in_scope / max(general["with_link"], 1), 1.0))
 
 labels = {"ok": "com documentos", "no_documents": "sem documentos", "unsupported_platform": "plataforma não suportada",
           "erro": "erro (será repetido)"}

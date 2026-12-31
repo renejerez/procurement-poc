@@ -1,0 +1,14 @@
+# What the workflows on GitHub install (the app has its own list in app/requirements.txt)
+--extra-index-url https://download.pytorch.org/whl/cpu
+duckdb>=1.2
+pandas>=2.2
+numpy
+requests>=2.31
+pyyaml
+ijson>=3.2
+pymupdf>=1.24
+torch
+sentence-transformers>=3.0
+nbclient
+nbformat
+ipykernel

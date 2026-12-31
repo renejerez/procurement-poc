@@ -12,7 +12,7 @@ c1, c2, c3 = st.columns([3, 1, 1])
 text = c1.text_input("Pesquisar no objeto do contrato", placeholder="ex.: iluminação, pavimentação, software...")
 in_docs = c2.toggle("Incluir documentos", disabled=not docs_available,
                     help="Procura também no texto extraído das peças do procedimento (notebook 03). "
-                     f"Só há documentos para: {', '.join(lib.DOCS_SCOPE)}.")
+                     f"Só há documentos para: {lib.docs_scope_text()}.")
 only_flagged = c3.toggle("Só com alertas")
 
 price_max = float(df["contract_price"].max() or 0)

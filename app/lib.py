@@ -20,9 +20,20 @@ BASE_DETAIL = "https://www.base.gov.pt/Base4/pt/detalhe/?type=contratos&id="
 # 2. Streamlit Cloud: secrets GITHUB_DATA_REPO + GITHUB_TOKEN -> ficheiro procurement.duckdb da release "dados"
 #    do repositório (publicado pela secção 3 do notebook 04; uma release aceita ficheiros até 2 GB)
 # 3. data/procurement.duckdb ao lado da pasta app/
+# Os documentos e o índice RAG estão noutro ficheiro, rag.duckdb, ao lado do primeiro (ou na mesma release). Os dois
+# abrem-se juntos e as consultas usam só os nomes das tabelas. Sem rag.duckdb, lê-se tudo de um só ficheiro, como antes.
 # A aplicação lê sempre uma cópia, para nunca bloquear a base enquanto os notebooks escrevem nela.
 RELEASE_TAG = "dados"
 DB_ASSET = "procurement.duckdb"
+RAG_ASSET = "rag.duckdb"
+
+
+def rag_file(path):
+    """O ficheiro dos documentos que acompanha uma base de dados, ou None: rag.duckdb ao lado de procurement.duckdb;
+    <nome>_rag.duckdb para as cópias locais e para as cópias congeladas da avaliação."""
+    path = Path(path)
+    names = [f"{path.stem}_rag.duckdb"] + ([RAG_ASSET] if path.name == DB_ASSET else [])
+    return next((path.with_name(n) for n in names if path.with_name(n).exists()), None)
 
 
 def _secret(name):
@@ -79,24 +90,28 @@ def _github_release_db(repo, tmp):
         DB_PROBLEM.append(f"A release '{RELEASE_TAG}' existe mas não tem o ficheiro {DB_ASSET}. "
                           "Corra outra vez a secção 3 do notebook 04.")
         return None, None
-    updated = pd.Timestamp(asset["updated_at"])
-    local = tmp / f"procurement_gh_{asset['id']}.duckdb"
-    if not local.exists():
-        part = local.with_suffix(".part")
+    rag_asset = next((a for a in r.json()["assets"] if a["name"] == RAG_ASSET), None)
+    updated = pd.Timestamp(max(a["updated_at"] for a in (asset, rag_asset) if a))
+    local = tmp / f"procurement_gh_{asset['id']}_{rag_asset['id'] if rag_asset else 0}.duckdb"
+    local_rag = local.with_name(f"{local.stem}_rag.duckdb")
+    for item, target in ((rag_asset, local_rag), (asset, local)):      # a base principal no fim: se existir, está tudo
+        if item is None or target.exists():
+            continue
+        part = target.with_suffix(".part")
         # o GitHub redireciona para o armazenamento de ficheiros; o requests não reenvia o token para outro domínio
-        with requests.get(asset["url"], headers={**headers, "Accept": "application/octet-stream"},
+        with requests.get(item["url"], headers={**headers, "Accept": "application/octet-stream"},
                           stream=True, timeout=600) as d:
             d.raise_for_status()
             with open(part, "wb") as f:
                 for chunk in d.iter_content(1 << 20):
                     f.write(chunk)
-        part.replace(local)
-        for old in tmp.glob("procurement_gh_*.duckdb"):        # apagar versões antigas (libertar disco)
-            if old != local:
-                try:
-                    old.unlink()
-                except OSError:
-                    pass
+        part.replace(target)
+    for old in tmp.glob("procurement_gh_*.duckdb"):            # apagar versões antigas (libertar disco)
+        if old not in (local, local_rag):
+            try:
+                old.unlink()
+            except OSError:
+                pass
     return str(local), updated
 
 
@@ -126,11 +141,26 @@ def _db_snapshot_cached(src):
     path = Path(src)
     if not path.exists():
         raise _NotFound()
-    stat = path.stat()
-    local = tmp / f"procurement_{int(stat.st_mtime)}_{stat.st_size}.duckdb"
+    stats = [p.stat() for p in (path, rag_file(path)) if p]
+    local = tmp / ("procurement_" + "_".join(f"{int(s.st_mtime)}_{s.st_size}" for s in stats) + ".duckdb")
     if not local.exists():
+        if rag_file(path):
+            shutil.copy2(rag_file(path), local.with_name(f"{local.stem}_rag.duckdb"))
         shutil.copy2(path, local)
-    return str(local), pd.Timestamp(stat.st_mtime, unit="s", tz="UTC")
+    return str(local), pd.Timestamp(max(s.st_mtime for s in stats), unit="s", tz="UTC")
+
+
+class _Database:
+    """A base de dados e, se existir, o ficheiro dos documentos. O caminho de procura das tabelas é de cada cursor."""
+
+    def __init__(self, con, search_path):
+        self._con, self._search_path = con, search_path
+
+    def cursor(self):
+        cur = self._con.cursor()
+        if self._search_path:
+            cur.execute(f"SET search_path = '{self._search_path}'")
+        return cur
 
 
 @st.cache_resource
@@ -141,7 +171,12 @@ def _connection(path):
     spill = Path(tempfile.gettempdir()) / "duckdb_spill"
     spill.mkdir(exist_ok=True)
     con.execute(f"SET memory_limit = '1GB'; SET threads = 2; SET temp_directory = '{spill.as_posix()}'")
-    return con
+    documents = rag_file(path)
+    if documents is None:
+        return _Database(con, None)
+    main = con.execute("SELECT current_database()").fetchone()[0]
+    con.execute(f"ATTACH '{documents.as_posix()}' AS rag (READ_ONLY)")
+    return _Database(con, f"rag.main,{main}.main")
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -236,7 +271,7 @@ EURO = st.column_config.NumberColumn("Valor (€)", format="localized")
 # ─────────────────────────────── âmbito (base de dados nacional) ───────────────────────────────
 # A base de dados tem todos os contratos de Portugal (2012 em diante, ~2,3 milhões). Nunca se carregam todos para a
 # memória: cada página trabalha sobre um âmbito (distrito, concelho, anos) filtrado no DuckDB antes de chegar ao pandas.
-DOCS_SCOPE = ["Covilhã"]          # concelhos com documentos indexados (notebook 03: documents.scope no config.yaml)
+DOCS_SCOPE = ["Covilhã"]          # concelhos com todos os documentos; docs_scope_text() junta as amostras dos outros locais
 DEFAULT_DISTRICT = "Castelo Branco"
 DEFAULT_MUNICIPALITY = "Covilhã"
 ALL = "Todos"
@@ -288,6 +323,25 @@ def _years(path):
         WHERE publication_date IS NOT NULL ORDER BY y DESC
     """).df()
     return df["y"].tolist()
+
+
+def docs_scope_text():
+    """De que contratos há documentos, para mostrar na aplicação e dizer ao assistente. Lê a base de dados: as amostras
+    de Lisboa, do Porto e dos outros distritos aparecem à medida que o pipeline as descarrega."""
+    text = f"concelho de {', '.join(DOCS_SCOPE)}"
+    if not has_table("document_fetch_log"):
+        return text
+    n = query("""
+        SELECT COUNT(*) FILTER (WHERE lisboa) AS lisboa, COUNT(*) FILTER (WHERE porto AND NOT lisboa) AS porto,
+               COUNT(*) FILTER (WHERE NOT lisboa AND NOT porto) AS outros
+        FROM (SELECT f.contract_id, BOOL_OR(l.municipality = 'Lisboa') AS lisboa, BOOL_OR(l.municipality = 'Porto') AS porto
+              FROM document_fetch_log f JOIN contract_locations l USING (contract_id)
+              WHERE f.status = 'ok' AND l.municipality IS NOT NULL
+              GROUP BY f.contract_id HAVING NOT BOOL_OR(list_contains(?, l.municipality)))
+    """, [DOCS_SCOPE]).iloc[0]
+    samples = [f"{name} ({num(n[key])} contratos)" for key, name in
+               [("lisboa", "Lisboa"), ("porto", "Porto"), ("outros", "outros concelhos do país")] if n[key]]
+    return text + (f", e uma amostra de {' e '.join([', '.join(samples[:-1])] * (len(samples) > 1) + samples[-1:])}" if samples else "")
 
 
 def years_available():

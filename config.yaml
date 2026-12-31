@@ -1,0 +1,39 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# procurement-poc · pipeline configuration
+#
+# Put this file at the root of the project folder on Drive:
+#   My Drive/<project folder>/config.yaml      (next to the notebooks and data/)
+#
+# Every notebook reads it in its first cells. Change the scope here, never
+# inside the notebooks.
+# ─────────────────────────────────────────────────────────────────────────────
+
+project:
+  name: procurement-poc-pt
+  # Used in output file names: data/raw/contracts_<slug>.json
+  # Use a different slug for each scope so the files never overwrite each other.
+  slug: portugal
+
+# ── Step 01/02 · Which contracts to collect from the IMPIC open-data file ────
+collection:
+  # auto = the current and the previous year: contracts keep arriving in a year's file after that year ends.
+  # To load older years by hand, use a list: [2021, 2022]
+  years: auto
+
+  # Scope filter on the execution location (localExecucao = "País, Distrito, Concelho").
+  # A contract is kept if ANY of its execution locations matches.
+  #   all empty           -> all of Portugal (no filter)
+  #   districts: [...]    -> keep these districts
+  #   municipalities: [...] -> keep these municipalities (exact BASE spelling)
+  # If both lists are filled, a contract matching either one is kept.
+  scope:
+    country: Portugal          # null = also keep contracts executed abroad
+    districts: []              # e.g. [Castelo Branco, Guarda]
+    municipalities: []         # e.g. [Covilhã, Fundão]
+
+  # National scope only: keep contracts with no execution location at all?
+  # (a district/municipality filter always drops them)
+  keep_without_location: true
+
+# ── Step 03 · Documents ──────────────────────────────────────────────────────
+# Which documents to download, how many per day and the pauses are set at the top of fetch_documents.py.

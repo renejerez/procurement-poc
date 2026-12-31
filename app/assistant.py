@@ -347,10 +347,10 @@ Para procurar nomes use ILIKE '%...%' (os nomes variam na grafia) ou, melhor, o 
 
 
 def system_instruction():
-    docs = ", ".join(lib.DOCS_SCOPE)
+    docs = lib.docs_scope_text()
     return f"""És o assistente de análise de contratação pública de um projeto de mestrado da Universidade da Beira Interior.
 Os dados são os contratos públicos de todo o país publicados no portal BASE (IMPIC), de 2012 até hoje, e o texto
-extraído das peças dos procedimentos — este só existe, por agora, para contratos do concelho de {docs}.
+extraído das peças dos procedimentos — este só existe, por agora, para contratos do {docs}.
 Hoje é {date.today():%d/%m/%Y}.
 
 Limites do assistente:
